@@ -1,4 +1,4 @@
-# Command Reference (Phase 1)
+# Command Reference (Phases 1 & 2)
 
 ## `pradi --help`
 Displays top-level help and registered commands.
@@ -40,6 +40,21 @@ Queries locally persisted scan and incident records from SQLite:
 - `--search <text>` (filters incidents by title, category, or source)
 - `--scan-id SCAN-0001` (shows detailed findings for one scan)
 - `--json`
+
+## `pradi logs` *(Phase 2)*
+Collects, redacts secrets from, and normalizes logs from an explicitly chosen authorized source:
+- `--file`, `-f <path>`: read trailing lines from a single file (never scans directories recursively)
+- `--text <text>`: inspect pasted log text
+- `--system` + optional `--unit <name>`: read recent `journalctl` entries when permitted
+- `--last`, `-n <count>`: number of trailing lines to retain
+- `--json`: emit structured JSON output
+- Also accepts piped standard input automatically when no source flag is provided.
+
+## `pradi diagnose [target]` *(Phase 2)*
+Analyzes logs, redacts potential secrets, classifies and groups repeated errors across 14 categories, separates warnings from errors, and stores diagnosed error groups as incidents (`PRADI-0001`, ...) in SQLite unless `--no-save` is passed.
+- `target`: optional file path, or `-` to read from stdin (e.g., `docker logs my-container 2>&1 | pradi diagnose -`)
+- `--file`, `-f <path>`, `--text <text>`, `--system`, `--unit <name>`, `--last <n>`, `--no-save`, `--json`
+- Always read-only: explicitly reports `"No system modifications have been performed."`
 
 ## Error Exit Codes
 | Code | Meaning |

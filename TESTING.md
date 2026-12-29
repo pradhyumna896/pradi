@@ -39,3 +39,39 @@ All test results recorded here reflect actual command executions. No test is mar
   - `pradi config`: displayed all validated settings and default notice
   - `pradi history`: listed `SCAN-0001` from SQLite
   - `pradi invalid-cmd`: clean Rich error panel, `exit=2`, no Python traceback
+
+## Phase 2 Acceptance Checklist
+- [x] Analyze sample log files (`all_categories.log`, `mixed_structured.log`, `secrets_redaction_sample.log`)
+- [x] Analyze standard input (`pradi diagnose -`)
+- [x] Handle empty files without crashing
+- [x] Handle malformed JSON/unstructured log lines
+- [x] Handle restricted/unreadable files (`PermissionBoundaryError`)
+- [x] Enforce `security.allowed_log_paths` when configured
+- [x] Stream and bound large files within configured limits (`max_file_size_mb`, `--last`)
+- [x] Correctly classify all 14 required error categories
+- [x] Group repeated errors with occurrence counts and timestamp correlation
+- [x] Separate warnings from errors
+- [x] Preserve redacted evidence and surrounding context
+- [x] Test secret redaction (passwords, bearer/basic auth, API keys, tokens, DB URLs, PEM blocks)
+- [x] Protect Rich terminal rendering from untrusted markup brackets
+- [x] Persist diagnosed incidents into SQLite and retrieve via `pradi history --type incidents`
+- [x] Pass automated tests (`44 passed in 6.64s`) and Ruff checks (`All checks passed!`)
+
+### 2026-12-29 — Phase 2 Verification (Kali GNU/Linux Rolling 2026.3, Python 3.14.10)
+- `ruff format src tests`: 6 files reformatted, 31 unchanged
+- `ruff check src tests`: `All checks passed!`
+- `ruff format --check src tests`: `37 files already formatted`
+- `pytest -v`: **44 passed in 6.64s**
+  - `tests/integration/test_cli.py`: 6 passed
+  - `tests/integration/test_phase2_cli.py`: 4 passed
+  - `tests/security/test_redaction.py`: 4 passed
+  - `tests/unit/test_config.py`: 8 passed
+  - `tests/unit/test_connectors.py`: 3 passed
+  - `tests/unit/test_environment.py`: 5 passed
+  - `tests/unit/test_log_engine.py`: 9 passed
+  - `tests/unit/test_scanner.py`: 3 passed
+  - `tests/unit/test_storage.py`: 2 passed
+- Live CLI smoke tests (`PRADI_HOME=/home/lob/projects/pradi/.pradi`):
+  - `pradi logs --file examples/sample_logs/mixed_structured.log --last 10`: parsed JSON/syslog/malformed lines and redacted 1 API key span
+  - `pradi diagnose - --no-save < examples/sample_logs/secrets_redaction_sample.log`: redacted 9 potential secret spans across passwords, tokens, auth headers, DB URL, JSON keys, and multi-line PEM block; reported no system modifications
+  - `pradi diagnose --file examples/sample_logs/mixed_structured.log --no-save`: classified `CONNECTION_REFUSED` and `AUTH_FAILURE`, separated `WARN-01` warning from errors

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import typer
@@ -12,6 +13,12 @@ from rich.table import Table
 from rich.text import Text
 
 from pradi import __app_name__, __version__
+from pradi.collectors.logs import (
+    collect_logs_from_file,
+    collect_logs_from_stream,
+    collect_logs_from_text,
+    collect_system_journal_logs,
+)
 from pradi.collectors.system import collect_system_snapshot, run_health_scan
 from pradi.core.config import (
     PradiConfig,
@@ -26,6 +33,9 @@ from pradi.core.environment import check_ai_status, detect_environment, detect_t
 from pradi.core.exceptions import ConfigError, PradiError
 from pradi.core.models import Severity
 from pradi.integrations.discovery import build_default_registry
+from pradi.log_engine.classifier import analyze_logs
+from pradi.log_engine.models import DiagnosticReport, ErrorGroup, LogCollectionResult, LogSeverity
+from pradi.log_engine.normalizer import normalize_logs
 from pradi.security.privacy import describe_privacy_posture
 from pradi.storage.database import get_database_status, init_database
 from pradi.storage.repository import (
@@ -33,6 +43,7 @@ from pradi.storage.repository import (
     list_incidents,
     list_scans,
     next_scan_id,
+    save_incident,
     save_scan_report,
 )
 
@@ -584,6 +595,285 @@ def history_command(
             console.print(inc_table)
         else:
             console.print("[dim]No incident records yet (log analysis arrives in Phase 2).[/dim]")
+
+
+def _collect_requested_logs(
+    config: PradiConfig,
+    *,
+    target: str | None = None,
+    log_file: Path | None = None,
+    text: str | None = None,
+    system: bool = False,
+    unit: str | None = None,
+    last: int | None = None,
+) -> LogCollectionResult:
+    """Resolve a single explicit log source without scanning unrelated directories."""
+    import sys
+
+    selected = sum(
+        [
+            bool(log_file is not None),
+            bool(text is not None),
+            bool(system),
+            bool(target is not None),
+        ]
+    )
+    if selected > 1:
+        raise PradiError(
+            "Specify only one log source at a time (--file, --text, --system, or '-').",
+            exit_code=2,
+        )
+
+    if target == "-":
+        return collect_logs_from_stream(sys.stdin, config, source="stdin", last=last)
+    if target is not None:
+        return collect_logs_from_file(Path(target), config, last=last)
+    if log_file is not None:
+        return collect_logs_from_file(log_file, config, last=last)
+    if text is not None:
+        return collect_logs_from_text(text, config, last=last)
+    if system:
+        return collect_system_journal_logs(config, unit=unit, last=last)
+    if not sys.stdin.isatty():
+        return collect_logs_from_stream(sys.stdin, config, source="stdin", last=last)
+
+    raise PradiError(
+        "No log source provided.",
+        hint=(
+            "Pass '--file /path/to/file.log', '--text \"...\"', '--system', "
+            "or pipe input with '-' (e.g. docker logs app 2>&1 | pradi diagnose -)."
+        ),
+        exit_code=2,
+    )
+
+
+def _log_severity_style(severity: str) -> str:
+    upper = severity.upper()
+    if upper in {LogSeverity.CRITICAL.value, LogSeverity.ERROR.value}:
+        return "bold red"
+    if upper == LogSeverity.WARNING.value:
+        return "bold yellow"
+    if upper == LogSeverity.INFO.value:
+        return "cyan"
+    return "dim"
+
+
+def _render_error_group(group: ErrorGroup, *, source: str) -> None:
+    content = Text()
+    content.append(f"Incident: {group.incident_id or 'Not saved'}\n", style="bold")
+    content.append("Severity: ")
+    content.append(group.severity.value, style=_log_severity_style(group.severity.value))
+    content.append(f"  |  Confidence: {group.confidence.value}\n")
+    content.append(f"Category: {group.category_label} ({group.category})\n", style="cyan")
+    content.append(f"Source: {source}  |  Occurrences: {group.occurrence_count}\n")
+    if group.first_seen:
+        span = (
+            group.first_seen
+            if not group.last_seen or group.last_seen == group.first_seen
+            else f"{group.first_seen} -> {group.last_seen}"
+        )
+        content.append(f"Timestamp: {span}\n")
+
+    content.append("\nObserved error:\n", style="bold")
+    content.append(f"{group.observed_error}\n")
+
+    content.append("\nEvidence:\n", style="bold")
+    for line in group.evidence_lines:
+        content.append(f"  {line}\n")
+
+    if group.context_lines:
+        content.append("\nContext:\n", style="bold")
+        for line in group.context_lines:
+            content.append(f"  {line}\n", style="dim")
+
+    content.append("\nPossible causes:\n", style="bold")
+    for idx, cause in enumerate(group.possible_causes, start=1):
+        content.append(f"  {idx}. {cause}\n")
+
+    content.append("\nRecommended investigation:\n", style="bold")
+    for idx, step in enumerate(group.investigation_steps, start=1):
+        content.append(f"  {idx}. {step}\n")
+
+    if group.confidence_note:
+        content.append(f"\n{group.confidence_note}", style="dim")
+
+    border = "red" if group.severity in {LogSeverity.ERROR, LogSeverity.CRITICAL} else "yellow"
+    console.print(
+        Panel(
+            content,
+            title=f"PRADI DIAGNOSTIC REPORT — {group.group_id}",
+            border_style=border,
+        )
+    )
+
+
+def _render_diagnostic_report(report: DiagnosticReport) -> None:
+    summary_text = Text()
+    summary_text.append("Source: ", style="bold")
+    summary_text.append(f"{report.source} ({report.source_type})\n")
+    summary_text.append("Summary: ", style="bold")
+    summary_text.append(f"{report.summary}\n")
+    summary_text.append("Redactions: ", style="bold")
+    summary_text.append(f"{report.redaction_count} potential secret span(s)\n")
+    summary_text.append("No system modifications have been performed.", style="dim")
+    console.print(
+        Panel(
+            summary_text,
+            title="PRADI LOG ANALYSIS SUMMARY",
+            border_style="cyan",
+        )
+    )
+
+    for group in report.error_groups:
+        _render_error_group(group, source=report.source)
+
+    if report.warning_groups:
+        warn_table = Table(title="Grouped Warnings (Separate from Errors)")
+        warn_table.add_column("Group", style="cyan", no_wrap=True)
+        warn_table.add_column("Category", no_wrap=True)
+        warn_table.add_column("Count", no_wrap=True)
+        warn_table.add_column("Message")
+        for grp in report.warning_groups:
+            warn_table.add_row(
+                grp.group_id,
+                grp.category_label,
+                str(grp.occurrence_count),
+                grp.observed_error,
+            )
+        console.print(warn_table)
+
+    if report.collection_warnings:
+        notes = "\n".join(f"- {note}" for note in report.collection_warnings)
+        console.print(Panel(notes, title="Collection & Privacy Notes", border_style="yellow"))
+
+
+@app.command("logs")
+def logs_command(
+    file: Path | None = typer.Option(None, "--file", "-f", help="Path to an authorized log file."),
+    text: str | None = typer.Option(None, "--text", help="Analyze pasted log text directly."),
+    system: bool = typer.Option(
+        False, "--system", help="Read recent logs from journalctl (requires permission)."
+    ),
+    unit: str | None = typer.Option(
+        None, "--unit", help="Optional systemd unit filter when using '--system'."
+    ),
+    last: int | None = typer.Option(
+        None, "--last", "-n", min=1, max=10000, help="Number of trailing lines to collect."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print normalized log entries as JSON."),
+) -> None:
+    """Collect, redact, and normalize logs from an explicit authorized source."""
+    config = load_config()
+    collection = _collect_requested_logs(
+        config,
+        log_file=file,
+        text=text,
+        system=system,
+        unit=unit,
+        last=last,
+    )
+    entries = normalize_logs(collection)
+
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "source": collection.source,
+                    "source_type": collection.source_type,
+                    "total_lines_seen": collection.total_lines_seen,
+                    "truncated": collection.truncated,
+                    "redaction_count": collection.redaction_count,
+                    "warnings": collection.warnings,
+                    "entries": [e.model_dump(mode="json") for e in entries],
+                },
+                indent=2,
+            )
+        )
+        return
+
+    table = Table(title=f"Normalized Logs — {collection.source} ({len(entries)} line(s))")
+    table.add_column("#", style="dim", no_wrap=True)
+    table.add_column("Timestamp", style="cyan", no_wrap=True)
+    table.add_column("Severity", no_wrap=True)
+    table.add_column("Service")
+    table.add_column("Message")
+
+    for entry in entries:
+        table.add_row(
+            str(entry.line_number),
+            entry.timestamp or "-",
+            Text(entry.severity.value, style=_log_severity_style(entry.severity.value)),
+            entry.service or "-",
+            Text(entry.message),
+        )
+
+    console.print(table)
+    if collection.warnings:
+        notes = "\n".join(f"- {note}" for note in collection.warnings)
+        console.print(Panel(notes, title="Collection & Privacy Notes", border_style="yellow"))
+
+
+@app.command("diagnose")
+def diagnose_command(
+    target: str | None = typer.Argument(
+        None,
+        help="Optional log file path, or '-' to read from stdin.",
+    ),
+    file: Path | None = typer.Option(None, "--file", "-f", help="Path to an authorized log file."),
+    text: str | None = typer.Option(None, "--text", help="Diagnose pasted log text directly."),
+    system: bool = typer.Option(
+        False, "--system", help="Read recent logs from journalctl (requires permission)."
+    ),
+    unit: str | None = typer.Option(
+        None, "--unit", help="Optional systemd unit filter when using '--system'."
+    ),
+    last: int | None = typer.Option(
+        None, "--last", "-n", min=1, max=10000, help="Number of trailing lines to analyze."
+    ),
+    no_save: bool = typer.Option(
+        False, "--no-save", help="Analyze logs without saving incidents to SQLite."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print diagnostic report as JSON."),
+) -> None:
+    """Analyze logs, redact secrets, classify and group errors, and record incidents."""
+    config = load_config()
+    collection = _collect_requested_logs(
+        config,
+        target=target,
+        log_file=file,
+        text=text,
+        system=system,
+        unit=unit,
+        last=last,
+    )
+    report = analyze_logs(collection)
+
+    if report.error_groups and not no_save:
+        engine, _ = init_database()
+        try:
+            for group in report.error_groups:
+                saved = save_incident(
+                    engine,
+                    source=report.source,
+                    severity=group.severity.value,
+                    category=group.category,
+                    title=f"{group.category_label}: {group.observed_error[:180]}",
+                    evidence=group.evidence_lines,
+                    diagnosed_cause="; ".join(group.possible_causes[:1])
+                    if group.possible_causes
+                    else None,
+                    confidence=group.confidence.value.lower(),
+                    status="open",
+                )
+                group.incident_id = saved.incident_id
+        finally:
+            engine.dispose()
+
+    if as_json:
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2))
+        return
+
+    _render_diagnostic_report(report)
 
 
 def render_error(exc: PradiError) -> None:
