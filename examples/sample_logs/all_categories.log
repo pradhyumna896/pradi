@@ -1,0 +1,18 @@
+2026-12-29T10:15:01Z INFO api-server: Starting API service on port 8080
+2026-12-29T10:15:02Z WARNING api-server: Cache warm-up took longer than expected (3120ms)
+2026-12-29T10:15:03Z ERROR api-server: Failed to connect to upstream service 127.0.0.1:9000: Connection refused
+2026-12-29T10:15:05Z ERROR api-server: Failed to connect to upstream service 127.0.0.1:9000: Connection refused
+2026-12-29T10:15:08Z ERROR api-server: Failed to connect to upstream service 127.0.0.1:9000: Connection refused
+2026-12-29T10:15:10Z ERROR db-worker: could not connect to database postgres://app:DemoFakePass123!@10.0.0.5:5432/prod
+2026-12-29T10:15:12Z CRITICAL app: OOM killer terminated process python3 (pid 4123): out of memory
+2026-12-29T10:15:14Z ERROR storage: Cannot write checkpoint: No space left on device
+2026-12-29T10:15:15Z ERROR http: bind() failed (98: Address already in use) on 0.0.0.0:8080
+2026-12-29T10:15:16Z ERROR config-loader: Environment variable DATABASE_URL is not set
+2026-12-29T10:15:17Z ERROR loader: FileNotFoundError: No such file or directory: '/etc/myapp/settings.yaml'
+2026-12-29T10:15:18Z ERROR auth: Permission denied while opening /var/log/protected.log
+2026-12-29T10:15:19Z ERROR gateway: Request timed out after 30s waiting for payments-svc
+2026-12-29T10:15:20Z ERROR systemd: Failed to start myapp.service: exited with status 1
+2026-12-29T10:15:21Z ERROR parser: Invalid configuration syntax error in /etc/myapp/app.conf
+2026-12-29T10:15:22Z ERROR auth-api: Authentication failed: Authorization: Bearer fakeTestJwtTokenValue123456
+2026-12-29T10:15:23Z ERROR runner: ModuleNotFoundError: No module named 'missing_dep'
+2026-12-29T10:15:24Z ERROR worker: Too many open files (EMFILE) - connection pool exhausted

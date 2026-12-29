@@ -1,0 +1,5 @@
+{"timestamp":"2026-12-29T11:00:01Z","level":"INFO","service":"web","message":"Server booted successfully"}
+{"timestamp":"2026-12-29T11:00:02Z","level":"ERROR","service":"web","message":"Connection refused connecting to 127.0.0.1:6379"}
+{"timestamp":"2026-12-29T11:00:03Z","level":"WARNING","service":"web","message":"Retrying request with api_key=sk-TESTFAKEKEY0123456789ABCDEF"}
+not-valid-json-line {broken
+Dec 29 11:00:05 kali sshd[1204]: Authentication failed for user demo from 192.0.2.10
