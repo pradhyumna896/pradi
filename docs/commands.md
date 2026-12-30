@@ -1,4 +1,4 @@
-# Command Reference (Phases 1 & 2)
+# Command Reference (Phases 1, 2 & 3)
 
 ## `pradi --help`
 Displays top-level help and registered commands.
@@ -55,6 +55,22 @@ Analyzes logs, redacts potential secrets, classifies and groups repeated errors 
 - `target`: optional file path, or `-` to read from stdin (e.g., `docker logs my-container 2>&1 | pradi diagnose -`)
 - `--file`, `-f <path>`, `--text <text>`, `--system`, `--unit <name>`, `--last <n>`, `--no-save`, `--json`
 - Always read-only: explicitly reports `"No system modifications have been performed."`
+
+## `pradi fix` *(Phase 3)*
+Generates a hybrid diagnosis and structured remediation plan for a recorded incident, enforces risk/path/mode policies, asks for explicit approval (`[Y] Approve / [N] Reject / [P] Preview / [D] Details`), creates a `0600` backup when applicable, executes only typed allowlisted operations, verifies actual resulting state, rolls back safely if verification fails, and records outcome + audit entry.
+- `--incident`, `-i <PRADI-XXXX>` (required)
+- `--config-file <path> --key <dotted.key> --value <val>` (targeted `MEDIUM`-risk JSON config fix)
+- `--create-dir <path>` (`LOW`-risk missing directory creation)
+- `--dry-run` (display plan & policy decision without modifying anything)
+- `--yes` (approve the exact plan non-interactively; still policy- and hash-checked)
+
+## `pradi verify` *(Phase 3)*
+Verifies actual target state independently against expected config values or displays a recorded remediation verification entry:
+- `--config-file <path> --key <key> --expected <value>`
+- `--action-id <ACT-XXXX>`
+
+## `pradi history` *(Enhanced in Phase 3)*
+Now also supports `--type remediations` alongside `all`, `scans`, and `incidents`.
 
 ## Error Exit Codes
 | Code | Meaning |

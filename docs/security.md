@@ -15,8 +15,16 @@
 10. **Bounded log collection & explicit scopes**: Only explicitly supplied files, stdin, text, or `journalctl` queries are read. Files are streamed with `max_file_size_mb` and `--last` caps, overly long lines are clipped, and optional `security.allowed_log_paths` restricts file access. No recursive directory scanning.
 11. **Untrusted log rendering safety**: Raw log lines are rendered as plain `rich.text.Text` objects (never `from_markup`), preventing malicious bracket tags inside logs from breaking output.
 
-## Honest Limitations (Phases 1 & 2)
-- Regex-based secret redaction reduces accidental secret exposure, but **cannot guarantee** that every custom or obfuscated credential format is detected. Always review outputs before sharing externally.
-- AI prompt-injection isolation, remediation policy allowlists, approval prompts, backups, verification, and rollback belong to **Phase 3**.
+## Phase 3 Safeguards
+12. **No arbitrary AI shell execution**: `ActionType` is a closed allowlist (`set_json_config_key`, `set_env_config_key`, `create_directory`, `manual_action`, plus explicitly blocked `RESTRICTED_*` types). There is zero `shell=True` anywhere in the codebase.
+13. **Prompt-injection isolation**: Log evidence is checked for injection patterns, redacted, truncated, and tagged `[UNTRUSTED_LOG_DATA]` before reaching any advisory provider.
+14. **Approval integrity & policy modes**: Default mode is `approval`. Every approved plan carries a SHA-256 `plan_hash` that is revalidated immediately before execution to catch post-approval tampering. `RESTRICTED` actions and unauthorized target paths are blocked unconditionally.
+15. **Independent verification & safe rollback**: Failed verification stops execution, restores the `0600` backup (or removes only a newly created empty directory), and verifies restored SHA-256 integrity.
+16. **Audit trail**: Remediation outcomes, decisions, risk levels, and targets are appended to `audit.jsonl` (`0600`) and stored in SQLite (`remediations`, `approvals`, `verifications`).
+
+## Honest Limitations (Phases 1–3)
+- Regex-based secret redaction and prompt-injection pattern detection reduce risk, but **cannot guarantee** catching every novel, encoded, or obfuscated secret or injection string.
+- No cloud AI API client is wired by default in Phases 1–3; `AIProvider` defines the safe contract for future provider plugins.
+- Automated remediation intentionally covers only safe, typed, reversible local operations (`set_json_config_key`, `create_directory`) — complex service/infrastructure changes emit `manual_action` guidance until connector-specific validators are built.
 - File permissions protect against other local OS users, not against a compromised user account or root on the same host.
 - Detecting a CLI binary (e.g., `docker`) does not confirm permission to use its daemon.

@@ -28,5 +28,15 @@ CLI (cli.py, main.py)
 - **`security/privacy.py`**: Local-only boundary enforcement, privacy posture summary, and POSIX `0600`/`0700` permission helper.
 - **`integrations/`**: `BaseConnector` contract (`detect`, `health_check`, `collect_diagnostics`, `collect_logs`, `describe_resources`), `ConnectorRegistry`, and metadata-only `PLANNED_CONNECTORS` catalog.
 
-## Planned Layers (Not Yet Implemented)
-- **Phase 3**: `diagnosis/`, `remediation/` (planner, policies, approvals, executor, verification, rollback), `ai/` (provider-independent interface with strict prompt-injection isolation)
+## Completed Layers (Phases 1, 2 & 3)
+- **`diagnosis/analyzer.py`**: Hybrid evidence-based diagnosis separating `confirmed_facts`, `strongly_supported_causes`, `possible_causes`, and `unknown_information`.
+- **`ai/providers.py` & `ai/assistant.py`**: Provider-independent `AIProvider` interface, deterministic `LocalRuleFallbackProvider`, local-only & explicit-consent gate, prompt-injection detection, and `[UNTRUSTED_LOG_DATA]` framing. AI never runs commands.
+- **`remediation/`**:
+  - `models.py`: Typed allowlisted `ActionType` enum, `RiskLevel` (`LOW`/`MEDIUM`/`HIGH`/`RESTRICTED`), `RemediationPlan` with SHA-256 `plan_hash`
+  - `policies.py`: Mode enforcement (`observe`, `approval`, `policy`), unconditional `RESTRICTED` block, root guard, target path traversal validation, and post-approval hash revalidation
+  - `planner.py`: Structured previewable plans with diff previews
+  - `approvals.py`: Interactive `[Y] Approve / [N] Reject / [P] Preview / [D] Details` prompt
+  - `rollback.py`: Owner-only (`0600`) backups and SHA-256-verified rollback
+  - `verification.py`: Independent state verifier (never assumes command success == resolution)
+  - `executor.py`: Enforces policy → approval → hash revalidation → backup → typed execution → verify → automatic rollback on failed verification
+- **`security/audit.py`**: Append-only `audit.jsonl` (`0600`) event log.

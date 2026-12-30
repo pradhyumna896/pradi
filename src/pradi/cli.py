@@ -13,6 +13,7 @@ from rich.table import Table
 from rich.text import Text
 
 from pradi import __app_name__, __version__
+from pradi.ai.assistant import DiagnosticAssistant
 from pradi.collectors.logs import (
     collect_logs_from_file,
     collect_logs_from_stream,
@@ -32,18 +33,41 @@ from pradi.core.config import (
 from pradi.core.environment import check_ai_status, detect_environment, detect_tools
 from pradi.core.exceptions import ConfigError, PradiError
 from pradi.core.models import Severity
+from pradi.diagnosis.analyzer import build_diagnosis
 from pradi.integrations.discovery import build_default_registry
 from pradi.log_engine.classifier import analyze_logs
-from pradi.log_engine.models import DiagnosticReport, ErrorGroup, LogCollectionResult, LogSeverity
+from pradi.log_engine.models import (
+    ConfidenceLevel,
+    DiagnosticReport,
+    ErrorGroup,
+    LogCollectionResult,
+    LogSeverity,
+)
 from pradi.log_engine.normalizer import normalize_logs
+from pradi.remediation.approvals import request_user_approval
+from pradi.remediation.executor import execute_remediation_plan
+from pradi.remediation.models import ApprovalDecision
+from pradi.remediation.planner import (
+    plan_create_directory,
+    plan_json_config_fix,
+    plan_manual_guidance,
+)
+from pradi.remediation.policies import evaluate_policy
+from pradi.security.audit import write_audit_event
 from pradi.security.privacy import describe_privacy_posture
 from pradi.storage.database import get_database_status, init_database
 from pradi.storage.repository import (
+    count_incidents_by_category,
+    get_incident_by_id,
+    get_remediation_by_id,
     get_scan_by_id,
     list_incidents,
+    list_remediations,
     list_scans,
+    next_action_id,
     next_scan_id,
     save_incident,
+    save_remediation_outcome,
     save_scan_report,
 )
 
@@ -438,10 +462,10 @@ def history_command(
 ) -> None:
     """Inspect persisted scan and incident history from the local SQLite database."""
     normalized_type = record_type.strip().lower()
-    if normalized_type not in {"all", "scans", "incidents"}:
+    if normalized_type not in {"all", "scans", "incidents", "remediations"}:
         raise PradiError(
             f"Invalid --type value '{record_type}'.",
-            hint="Use one of: all, scans, incidents.",
+            hint="Use one of: all, scans, incidents, remediations.",
             exit_code=2,
         )
 
@@ -520,6 +544,11 @@ def history_command(
             if normalized_type in {"all", "incidents"}
             else []
         )
+        remediations = (
+            list_remediations(engine, limit=limit)
+            if normalized_type in {"all", "remediations"}
+            else []
+        )
     finally:
         engine.dispose()
 
@@ -547,6 +576,18 @@ def history_command(
                             "status": i.status,
                         }
                         for i in incidents
+                    ],
+                    "remediations": [
+                        {
+                            "action_id": r.action_id,
+                            "incident_id": r.incident_id,
+                            "created_at": r.created_at.isoformat(),
+                            "risk_level": r.risk_level,
+                            "status": r.status,
+                            "target": r.target,
+                            "rollback_result": r.rollback_result,
+                        }
+                        for r in remediations
                     ],
                 },
                 indent=2,
@@ -594,7 +635,31 @@ def history_command(
                 )
             console.print(inc_table)
         else:
-            console.print("[dim]No incident records yet (log analysis arrives in Phase 2).[/dim]")
+            console.print(
+                "[dim]No incident records yet. Run 'pradi diagnose' to record incidents.[/dim]"
+            )
+
+    if normalized_type in {"all", "remediations"}:
+        if remediations:
+            rem_table = Table(title="Remediation History")
+            rem_table.add_column("Action ID", style="cyan", no_wrap=True)
+            rem_table.add_column("Incident", no_wrap=True)
+            rem_table.add_column("Risk", no_wrap=True)
+            rem_table.add_column("Status", no_wrap=True)
+            rem_table.add_column("Target")
+            rem_table.add_column("Rollback", style="dim")
+            for rem in remediations:
+                rem_table.add_row(
+                    rem.action_id,
+                    rem.incident_id,
+                    rem.risk_level,
+                    rem.status.upper(),
+                    rem.target,
+                    rem.rollback_result or "-",
+                )
+            console.print(rem_table)
+        else:
+            console.print("[dim]No remediation records yet.[/dim]")
 
 
 def _collect_requested_logs(
@@ -874,6 +939,268 @@ def diagnose_command(
         return
 
     _render_diagnostic_report(report)
+
+
+def _parse_json_scalar(raw: str) -> Any:
+    """Parse a JSON scalar/value from CLI input, falling back to plain string."""
+    stripped = raw.strip()
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        return stripped
+
+
+@app.command("fix")
+def fix_command(
+    incident_id: str = typer.Option(
+        ..., "--incident", "-i", help="Incident ID (e.g. PRADI-0001) to remediate."
+    ),
+    config_file: Path | None = typer.Option(
+        None,
+        "--config-file",
+        help="Authorized JSON config file for a targeted key correction.",
+    ),
+    key: str | None = typer.Option(
+        None, "--key", help="JSON key (supports dot notation) to update."
+    ),
+    value: str | None = typer.Option(
+        None, "--value", help="Validated replacement value (JSON literal or string)."
+    ),
+    create_dir: Path | None = typer.Option(
+        None, "--create-dir", help="Create a single missing directory (LOW risk)."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show diagnosis and proposed plan without executing."
+    ),
+    auto_approve: bool = typer.Option(
+        False,
+        "--yes",
+        help="Approve the exact displayed plan non-interactively (still policy-checked).",
+    ),
+) -> None:
+    """Generate a remediation plan, request approval, execute safely, and verify."""
+    config = load_config()
+    engine, _ = init_database()
+    try:
+        incident = get_incident_by_id(engine, incident_id)
+        if incident is None:
+            raise PradiError(
+                f"Incident '{incident_id}' not found.",
+                hint="Run 'pradi history --type incidents' to see recorded incident IDs.",
+                exit_code=1,
+            )
+
+        evidence = json.loads(incident.evidence_json) if incident.evidence_json else []
+        history_count = max(0, count_incidents_by_category(engine, incident.category) - 1)
+        assistant = DiagnosticAssistant()
+        advisory, injection_detected = assistant.request_advisory(
+            config=config,
+            incident_id=incident.incident_id,
+            category=incident.category,
+            observed_problem=incident.title,
+            evidence_lines=evidence,
+            external_consent=False,
+        )
+        diagnosis = build_diagnosis(
+            incident_id=incident.incident_id,
+            category=incident.category,
+            severity=incident.severity,
+            observed_problem=incident.title,
+            evidence=evidence,
+            possible_causes=[incident.diagnosed_cause] if incident.diagnosed_cause else [],
+            historical_matches=history_count,
+            base_confidence=ConfidenceLevel((incident.confidence or "low").upper()),
+            ai_note=advisory.summary,
+            prompt_injection_detected=injection_detected,
+        )
+        if diagnosis.untrusted_data_warning:
+            console.print(
+                Panel(
+                    Text(diagnosis.untrusted_data_warning),
+                    title="Security Notice — Untrusted Log Data",
+                    border_style="red",
+                )
+            )
+
+        action_id = next_action_id(engine)
+        if config_file is not None:
+            if not key or value is None:
+                raise PradiError(
+                    "Both '--key' and '--value' are required with '--config-file'.",
+                    exit_code=2,
+                )
+            plan = plan_json_config_fix(
+                action_id=action_id,
+                incident_id=incident.incident_id,
+                config_file=config_file,
+                key=key,
+                new_value=_parse_json_scalar(value),
+                reason=diagnosis.recommended_fix,
+                identified_cause=diagnosis.likely_root_cause,
+            )
+        elif create_dir is not None:
+            plan = plan_create_directory(
+                action_id=action_id,
+                incident_id=incident.incident_id,
+                directory=create_dir,
+                reason=diagnosis.recommended_fix,
+            )
+        else:
+            plan = plan_manual_guidance(
+                action_id=action_id,
+                incident_id=incident.incident_id,
+                category=incident.category,
+                target_resource=incident.source,
+                reason=diagnosis.recommended_fix,
+            )
+
+        policy = evaluate_policy(plan, config)
+        if dry_run:
+            from pradi.remediation.approvals import render_plan_summary
+
+            render_plan_summary(plan, console)
+            console.print(f"[dim]Policy check: {policy.reason} (dry-run; no changes made)[/dim]")
+            return
+
+        if not policy.allowed:
+            decision = (
+                ApprovalDecision.OBSERVE_ONLY
+                if policy.blocked_code == "OBSERVE_MODE"
+                else ApprovalDecision.BLOCKED
+            )
+        elif not policy.requires_approval:
+            decision = ApprovalDecision.AUTO_POLICY
+        elif auto_approve:
+            decision = ApprovalDecision.APPROVED
+        else:
+            decision = request_user_approval(plan, console=console)
+
+        backup_root = resolve_database_path().parent / "backups"
+        outcome = execute_remediation_plan(
+            plan,
+            config,
+            decision=decision,
+            approved_plan_hash=plan.plan_hash if decision == ApprovalDecision.APPROVED else None,
+            backup_root=backup_root,
+        )
+
+        actor = detect_environment(include_hostname=False).user
+        save_remediation_outcome(
+            engine,
+            action_id=plan.action_id,
+            incident_id=plan.incident_id,
+            target=plan.target_resource,
+            proposed_change=plan.exact_change,
+            risk_level=plan.risk_level.value,
+            status=outcome.status,
+            decision=outcome.decision.value,
+            actor=actor,
+            rollback_available=bool(outcome.backup_path),
+            rollback_result=outcome.rollback.message if outcome.rollback else None,
+            verification_passed=outcome.verification.passed if outcome.verification else None,
+            verification_evidence=outcome.verification.evidence if outcome.verification else None,
+            note=outcome.execution_message,
+        )
+        write_audit_event(
+            "remediation_outcome",
+            {
+                "action_id": outcome.action_id,
+                "incident_id": outcome.incident_id,
+                "status": outcome.status,
+                "decision": outcome.decision.value,
+                "risk_level": plan.risk_level.value,
+                "target": plan.target_resource,
+                "executed": outcome.executed,
+            },
+            enabled=config.security.audit_enabled,
+        )
+
+        color = (
+            "green"
+            if outcome.status == "verified"
+            else ("yellow" if outcome.status in {"rejected", "observe_only"} else "red")
+        )
+        body = Text()
+        body.append(f"Action ID: {outcome.action_id}\n", style="bold")
+        body.append(f"Status: {outcome.status.upper()}\n", style=color)
+        body.append(f"Message: {outcome.execution_message}\n")
+        if outcome.verification:
+            body.append(f"Verification: {outcome.verification.evidence}\n")
+        if outcome.rollback:
+            body.append(f"Rollback: {outcome.rollback.message}\n")
+        if outcome.manual_guidance:
+            body.append(f"Guidance: {outcome.manual_guidance}\n")
+        console.print(Panel(body, title="PRADI REMEDIATION RESULT", border_style=color))
+
+        if outcome.status in {"failed", "blocked"}:
+            raise typer.Exit(code=1)
+    finally:
+        engine.dispose()
+
+
+@app.command("verify")
+def verify_command(
+    action_id: str | None = typer.Option(
+        None, "--action-id", help="Recorded remediation action ID (e.g. ACT-0001)."
+    ),
+    config_file: Path | None = typer.Option(
+        None, "--config-file", help="Verify a JSON config file parses and matches --key/--expected."
+    ),
+    key: str | None = typer.Option(None, "--key", help="JSON key to verify."),
+    expected: str | None = typer.Option(None, "--expected", help="Expected value."),
+) -> None:
+    """Verify actual target state after remediation or run a targeted health check."""
+    if config_file is not None:
+        if not key or expected is None:
+            raise PradiError(
+                "Both '--key' and '--expected' are required with '--config-file'.",
+                exit_code=2,
+            )
+        from pradi.remediation.verification import verify_remediation
+
+        plan = plan_json_config_fix(
+            action_id="VERIFY-ONLY",
+            incident_id="MANUAL",
+            config_file=config_file,
+            key=key,
+            new_value=_parse_json_scalar(expected),
+            reason="Manual verification check.",
+        )
+        result = verify_remediation(plan)
+        style = "green" if result.passed else "red"
+        console.print(
+            Panel(
+                Text(result.evidence),
+                title=f"VERIFICATION {'PASSED' if result.passed else 'FAILED'}",
+                border_style=style,
+            )
+        )
+        if not result.passed:
+            raise typer.Exit(code=1)
+        return
+
+    if action_id is None:
+        raise PradiError(
+            "Provide '--action-id ACT-0001' or '--config-file <path> --key <k> --expected <v>'.",
+            exit_code=2,
+        )
+
+    engine, _ = init_database()
+    try:
+        record = get_remediation_by_id(engine, action_id)
+        if record is None:
+            raise PradiError(f"Remediation action '{action_id}' not found.", exit_code=1)
+        text = Text()
+        text.append(f"Action ID: {record.action_id}\n", style="bold")
+        text.append(f"Incident: {record.incident_id}\n")
+        text.append(f"Target: {record.target}\n")
+        text.append(f"Risk: {record.risk_level}\n")
+        text.append(f"Recorded status: {record.status.upper()}\n")
+        if record.rollback_result:
+            text.append(f"Rollback: {record.rollback_result}\n")
+        console.print(Panel(text, title="REMEDIATION VERIFICATION RECORD", border_style="cyan"))
+    finally:
+        engine.dispose()
 
 
 def render_error(exc: PradiError) -> None:

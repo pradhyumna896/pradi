@@ -11,7 +11,13 @@ from sqlalchemy.orm import Session
 
 from pradi.core.exceptions import StorageError
 from pradi.core.models import ScanReport, utc_now
-from pradi.storage.models import IncidentRecord, ScanRecord
+from pradi.storage.models import (
+    ApprovalRecord,
+    IncidentRecord,
+    RemediationRecord,
+    ScanRecord,
+    VerificationRecord,
+)
 
 
 def next_scan_id(engine: Engine) -> str:
@@ -149,3 +155,128 @@ def list_incidents(
             return list(session.scalars(stmt).all())
     except SQLAlchemyError as exc:
         raise StorageError(f"Failed to list incidents: {exc}") from exc
+
+
+def get_incident_by_id(engine: Engine, incident_id: str) -> IncidentRecord | None:
+    """Fetch a single incident record by its public incident_id."""
+    try:
+        with Session(engine) as session:
+            stmt = select(IncidentRecord).where(IncidentRecord.incident_id == incident_id.upper())
+            return session.scalar(stmt)
+    except SQLAlchemyError as exc:
+        raise StorageError(f"Failed to fetch incident '{incident_id}': {exc}") from exc
+
+
+def count_incidents_by_category(engine: Engine, category: str) -> int:
+    """Count prior incidents matching a diagnostic category."""
+    try:
+        with Session(engine) as session:
+            return (
+                session.scalar(
+                    select(func.count())
+                    .select_from(IncidentRecord)
+                    .where(IncidentRecord.category == category)
+                )
+                or 0
+            )
+    except SQLAlchemyError as exc:
+        raise StorageError(f"Failed to count incidents for '{category}': {exc}") from exc
+
+
+def next_action_id(engine: Engine) -> str:
+    """Generate the next sequential remediation action ID (e.g., ACT-0001)."""
+    try:
+        with Session(engine) as session:
+            max_id = session.scalar(select(func.max(RemediationRecord.id))) or 0
+        return f"ACT-{max_id + 1:04d}"
+    except SQLAlchemyError as exc:
+        raise StorageError(f"Failed to generate next action ID: {exc}") from exc
+
+
+def save_remediation_outcome(
+    engine: Engine,
+    *,
+    action_id: str,
+    incident_id: str,
+    target: str,
+    proposed_change: str,
+    risk_level: str,
+    status: str,
+    decision: str,
+    actor: str,
+    rollback_available: bool,
+    rollback_result: str | None = None,
+    verification_passed: bool | None = None,
+    verification_evidence: str | None = None,
+    note: str | None = None,
+) -> RemediationRecord:
+    """Persist remediation, approval, and optional verification records atomically."""
+    now = utc_now()
+    rem = RemediationRecord(
+        action_id=action_id,
+        incident_id=incident_id,
+        created_at=now,
+        target=target,
+        proposed_change=proposed_change,
+        risk_level=risk_level,
+        status=status,
+        rollback_available=rollback_available,
+        rollback_result=rollback_result,
+    )
+    approval = ApprovalRecord(
+        remediation_id=action_id,
+        decided_at=now,
+        decision=decision,
+        actor=actor,
+        note=note,
+    )
+    try:
+        with Session(engine) as session:
+            session.add(rem)
+            session.flush()
+            session.add(approval)
+            if verification_passed is not None:
+                session.add(
+                    VerificationRecord(
+                        remediation_id=action_id,
+                        verified_at=now,
+                        passed=verification_passed,
+                        evidence=verification_evidence or "",
+                        notes=note,
+                    )
+                )
+            inc = session.scalar(
+                select(IncidentRecord).where(IncidentRecord.incident_id == incident_id)
+            )
+            if inc is not None:
+                if status == "verified":
+                    inc.status = "resolved"
+                elif status == "rolled_back":
+                    inc.status = "rolled_back"
+                elif status == "rejected":
+                    inc.status = "awaiting_manual_fix"
+            session.commit()
+            session.refresh(rem)
+        return rem
+    except SQLAlchemyError as exc:
+        raise StorageError(f"Failed to save remediation '{action_id}': {exc}") from exc
+
+
+def list_remediations(engine: Engine, *, limit: int = 20) -> list[RemediationRecord]:
+    """Return recent remediation records ordered newest first."""
+    try:
+        with Session(engine) as session:
+            stmt = select(RemediationRecord).order_by(desc(RemediationRecord.id)).limit(limit)
+            return list(session.scalars(stmt).all())
+    except SQLAlchemyError as exc:
+        raise StorageError(f"Failed to list remediations: {exc}") from exc
+
+
+def get_remediation_by_id(engine: Engine, action_id: str) -> RemediationRecord | None:
+    """Fetch a single remediation record by action_id."""
+    try:
+        with Session(engine) as session:
+            stmt = select(RemediationRecord).where(RemediationRecord.action_id == action_id.upper())
+            return session.scalar(stmt)
+    except SQLAlchemyError as exc:
+        raise StorageError(f"Failed to fetch remediation '{action_id}': {exc}") from exc
