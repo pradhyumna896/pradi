@@ -75,3 +75,28 @@ All test results recorded here reflect actual command executions. No test is mar
   - `pradi logs --file examples/sample_logs/mixed_structured.log --last 10`: parsed JSON/syslog/malformed lines and redacted 1 API key span
   - `pradi diagnose - --no-save < examples/sample_logs/secrets_redaction_sample.log`: redacted 9 potential secret spans across passwords, tokens, auth headers, DB URL, JSON keys, and multi-line PEM block; reported no system modifications
   - `pradi diagnose --file examples/sample_logs/mixed_structured.log --no-save`: classified `CONNECTION_REFUSED` and `AUTH_FAILURE`, separated `WARN-01` warning from errors
+
+## Phase 3 Acceptance Checklist
+- [x] Hybrid root-cause diagnosis distinguishes confirmed facts, strongly supported causes, possible causes, and unknowns
+- [x] Generates structured remediation plan with diff preview, risk level, preconditions, backup, verification, rollback, and SHA-256 `plan_hash`
+- [x] Interactive approval prompt supports `[Y] Approve`, `[N] Reject`, `[P] Preview`, `[D] Details`
+- [x] Rejecting leaves target file unchanged and records rejection
+- [x] Approving executes allowlisted typed fix with `0600` backup and independent verification
+- [x] Blocks unauthorized target paths outside authorized root scope
+- [x] Blocks `RESTRICTED` destructive actions (`restricted_delete`, `restricted_shell`) unconditionally
+- [x] Revalidates plan integrity hash after approval (catches tampering)
+- [x] Forced verification failure triggers safe rollback with SHA-256 restoration check
+- [x] Writes append-only `audit.jsonl` with `0600` permissions
+- [x] Enforces `observe`, `approval` (default), and `policy` operating modes
+- [x] Blocks external AI calls in local-only mode and without explicit user consent
+- [x] Detects and quarantines prompt-injection text inside logs as `[UNTRUSTED_LOG_DATA]`
+- [x] Works deterministically with no AI provider configured (`LocalRuleFallbackProvider`)
+- [x] Zero arbitrary shell execution (`shell=True` not used anywhere)
+
+### 2026-12-29 — Final Validation (Phases 1–3, Kali GNU/Linux Rolling 2026.3, Python 3.14.10)
+- `ruff format --check src tests`: `54 files already formatted`
+- `ruff check src tests`: `All checks passed!`
+- `pytest -v`: **57 passed in 14.16s**
+  - `tests/integration/`: 11 passed (`test_cli.py`, `test_phase2_cli.py`, `test_phase3_cli.py`)
+  - `tests/security/`: 11 passed (`test_redaction.py`, `test_phase3_safety.py`)
+  - `tests/unit/`: 35 passed (`test_config.py`, `test_connectors.py`, `test_environment.py`, `test_log_engine.py`, `test_phase3_remediation.py`, `test_scanner.py`, `test_storage.py`)

@@ -20,12 +20,18 @@
 - [x] Implement parser & normalizer for JSON, syslog, bracketed, and plain logs
 - [x] Implement rule-based classifier covering all 14 error categories + grouping & correlation
 - [x] Implement authorized log collector (`file`, `stdin`, `text`, `journalctl`, connector lines)
-- [x] Wire `pradi logs` and `pradi diagnose` CLI commands (with plain-text Rich rendering against markup injection)
+- [x] Wire `pradi logs` and `pradi diagnose` CLI commands
 - [x] Add realistic sample logs under `examples/sample_logs/`
 - [x] Add Phase 2 unit, integration, and security tests (44 total tests passing)
-- [x] Verify `pytest`, `ruff check`, `ruff format --check`, and live CLI smoke tests
-- [x] Update documentation (`README.md`, `TASKS.md`, `TESTING.md`, `docs/*`)
-- [ ] Switch to `phase-2` branch (after pushing `main` to GitHub), commit checkpoint, and approve Phase 3
+- [x] Branch to `phase-2` and verify
 
 ## Phase 3 — Root-Cause Analysis and Auto-Remediation
-- [ ] Pending Phase 2 review and approval
+- [x] Implement hybrid root-cause analyzer (`src/pradi/diagnosis/analyzer.py`)
+- [x] Implement provider-independent AI interface + local fallback + prompt-injection isolation (`src/pradi/ai/`)
+- [x] Implement typed remediation models, planner, policies, approvals, backup/rollback, verifier, and safe executor (`src/pradi/remediation/`)
+- [x] Implement append-only JSONL audit logging (`src/pradi/security/audit.py`)
+- [x] Extend SQLite repository for remediations, approvals, verifications, and incident status transitions
+- [x] Wire `pradi fix`, `pradi verify`, and enhanced `pradi history --type remediations`
+- [x] Add Phase 3 unit, integration, and security tests (57 total tests)
+- [x] Update documentation (`README.md`, `TASKS.md`, `TESTING.md`, `docs/*`)
+- [ ] User final review and commit/push to GitHub branch

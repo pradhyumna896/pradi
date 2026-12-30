@@ -2,12 +2,13 @@
 
 **Intelligent DevOps Troubleshooting, Root-Cause Analysis and Permission-Based Auto-Remediation CLI**
 
-> **Current status:** Phase 1 and Phase 2 complete (CLI foundation, system diagnostics, SQLite storage, log collection, normalization, secret redaction, error classification, grouping, and incident recording). Phase 3 (root-cause analysis & permission-based auto-remediation) is pending review and approval.
+> **Current status:** All three planned phases implemented and verified (Phase 1: CLI & system diagnostics, Phase 2: log analysis & secret redaction, Phase 3: root-cause analysis & permission-based auto-remediation with approval, verification, rollback, and audit logging). Future cloud/container integrations are decoupled behind `src/pradi/integrations/`.
 
 ## Key Principles
-- **Local-first & offline-capable**: Works without any external AI API.
-- **Least privilege**: Phases 1–2 are strictly read-only on the host and never require root.
-- **Privacy by design**: `privacy.local_only=true` by default; best-effort secret redaction before output/storage; no hardcoded secrets; owner-only (`0600`) config and SQLite file permissions.
+- **Local-first & offline-capable**: Works deterministically without any external AI API.
+- **Permission-first remediation**: `approval` mode is the default. Every change shows target, diff preview, risk level, backup, verification, and rollback before asking `[Y/N/P/D]`.
+- **AI & prompt-injection safety**: Logs are always untrusted data. AI cannot execute shell commands and never bypasses policy checks.
+- **Privacy by design**: `privacy.local_only=true` by default; best-effort secret redaction before output/storage; no hardcoded secrets; owner-only (`0600`) config, SQLite DB, backups, and audit log.
 - **Extensible connector architecture**: Decoupled interfaces (`BaseConnector`, `ConnectorRegistry`) ready for future Docker, Kubernetes, Nginx, PostgreSQL, and Prometheus integrations.
 
 ## Quick Start (Kali Linux / Linux)
@@ -18,7 +19,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 
-# Optional: keep all runtime config and SQLite history inside the repo while developing
+# Optional: keep all runtime config, DB, backups, and audit logs inside the repo
 export PRADI_HOME="$PWD/.pradi"
 
 pradi --help
@@ -28,6 +29,8 @@ pradi scan
 pradi logs --file examples/sample_logs/mixed_structured.log --last 20
 pradi diagnose --file examples/sample_logs/all_categories.log
 cat examples/sample_logs/mixed_structured.log | pradi diagnose - --no-save
+pradi fix --incident PRADI-0001 --config-file /path/to/app.json --key port --value 8080 --dry-run
+pradi verify --config-file /path/to/app.json --key port --expected 8080
 pradi config
 pradi history
 ```
