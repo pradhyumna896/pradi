@@ -2,7 +2,7 @@
 
 **Intelligent DevOps Troubleshooting, Root-Cause Analysis and Permission-Based Auto-Remediation CLI**
 
-> **Current status:** All three planned phases implemented and verified (Phase 1: CLI & system diagnostics, Phase 2: log analysis & secret redaction, Phase 3: root-cause analysis & permission-based auto-remediation with approval, verification, rollback, and audit logging). Future cloud/container integrations are decoupled behind `src/pradi/integrations/`.
+> **Current status:** Phases 1–4 implemented (Phase 1: CLI & system diagnostics, Phase 2: log analysis & secret redaction, Phase 3: root-cause analysis & permission-based auto-remediation, Phase 4: Docker & Docker Compose integration via `DockerConnector`). Future cloud/service integrations remain decoupled behind `src/pradi/integrations/`.
 
 ## Key Principles
 - **Local-first & offline-capable**: Works deterministically without any external AI API.
@@ -31,6 +31,14 @@ pradi diagnose --file examples/sample_logs/all_categories.log
 cat examples/sample_logs/mixed_structured.log | pradi diagnose - --no-save
 pradi fix --incident PRADI-0001 --config-file /path/to/app.json --key port --value 8080 --dry-run
 pradi verify --config-file /path/to/app.json --key port --expected 8080
+pradi docker status
+pradi docker ps
+pradi docker inspect <container>
+pradi docker logs <container> --last 100 --diagnose
+pradi compose status
+pradi compose ps
+pradi compose logs <service> --last 100
+pradi compose diagnose
 pradi config
 pradi history
 ```

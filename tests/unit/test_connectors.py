@@ -40,11 +40,13 @@ class DummyConnector(BaseConnector):
 
 def test_default_registry_lists_planned_connectors() -> None:
     registry = build_default_registry()
-    assert registry.list_implemented() == []
+    implemented = {c.metadata.name for c in registry.list_implemented()}
+    assert "docker" in implemented
     summaries = registry.list_summaries()
-    names = {c.name for c in summaries}
-    assert {"docker", "kubernetes", "nginx", "postgresql", "prometheus"}.issubset(names)
-    assert all(c.status == "planned" for c in summaries)
+    by_name = {c.name: c for c in summaries}
+    assert {"docker", "kubernetes", "nginx", "postgresql", "prometheus"}.issubset(by_name)
+    for planned_name in ("kubernetes", "nginx", "postgresql", "prometheus"):
+        assert by_name[planned_name].status == "planned"
 
 
 def test_register_custom_connector_decouples_core() -> None:

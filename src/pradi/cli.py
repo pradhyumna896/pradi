@@ -16,6 +16,7 @@ from pradi import __app_name__, __version__
 from pradi.ai.assistant import DiagnosticAssistant
 from pradi.collectors.logs import (
     collect_logs_from_file,
+    collect_logs_from_lines,
     collect_logs_from_stream,
     collect_logs_from_text,
     collect_system_journal_logs,
@@ -35,6 +36,24 @@ from pradi.core.exceptions import ConfigError, PradiError
 from pradi.core.models import Severity
 from pradi.diagnosis.analyzer import build_diagnosis
 from pradi.integrations.discovery import build_default_registry
+from pradi.integrations.docker.client import (
+    detect_docker_environment,
+    fetch_container_logs,
+    inspect_container,
+    list_containers,
+)
+from pradi.integrations.docker.compose import (
+    fetch_compose_service_logs,
+    list_compose_projects,
+    list_compose_services,
+)
+from pradi.integrations.docker.diagnosis import (
+    analyze_container_logs_with_phase2,
+    assign_finding_incident_ids,
+    diagnose_compose_environment,
+    diagnose_container,
+)
+from pradi.integrations.docker.models import DockerAccessState, DockerDiagnosticFinding
 from pradi.log_engine.classifier import analyze_logs
 from pradi.log_engine.models import (
     ConfidenceLevel,
@@ -48,7 +67,10 @@ from pradi.remediation.approvals import request_user_approval
 from pradi.remediation.executor import execute_remediation_plan
 from pradi.remediation.models import ApprovalDecision
 from pradi.remediation.planner import (
+    plan_compose_rebuild,
+    plan_compose_restart,
     plan_create_directory,
+    plan_docker_restart,
     plan_json_config_fix,
     plan_manual_guidance,
 )
@@ -90,6 +112,20 @@ config_app = typer.Typer(
     invoke_without_command=True,
 )
 app.add_typer(config_app, name="config")
+
+docker_app = typer.Typer(
+    name="docker",
+    help="Inspect authorized Docker environment, containers, and container logs.",
+    no_args_is_help=True,
+)
+app.add_typer(docker_app, name="docker")
+
+compose_app = typer.Typer(
+    name="compose",
+    help="Inspect Docker Compose projects, services, logs, and diagnostics.",
+    no_args_is_help=True,
+)
+app.add_typer(compose_app, name="compose")
 
 
 def _format_bytes(num_bytes: int) -> str:
@@ -969,6 +1005,21 @@ def fix_command(
     create_dir: Path | None = typer.Option(
         None, "--create-dir", help="Create a single missing directory (LOW risk)."
     ),
+    docker_restart: str | None = typer.Option(
+        None, "--docker-restart", help="Restart an approved Docker container (MEDIUM risk)."
+    ),
+    compose_restart: str | None = typer.Option(
+        None, "--compose-restart", help="Restart an approved Compose service (MEDIUM risk)."
+    ),
+    compose_rebuild: str | None = typer.Option(
+        None, "--compose-rebuild", help="Rebuild & restart an approved Compose service (HIGH risk)."
+    ),
+    project: str | None = typer.Option(
+        None, "--project", "-p", help="Compose project name for Compose remediation."
+    ),
+    compose_file: Path | None = typer.Option(
+        None, "--compose-file", "-f", help="Compose file path for Compose remediation."
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show diagnosis and proposed plan without executing."
     ),
@@ -1044,6 +1095,34 @@ def fix_command(
                 incident_id=incident.incident_id,
                 directory=create_dir,
                 reason=diagnosis.recommended_fix,
+            )
+        elif docker_restart is not None:
+            plan = plan_docker_restart(
+                action_id=action_id,
+                incident_id=incident.incident_id,
+                container=docker_restart,
+                reason=diagnosis.recommended_fix,
+                identified_cause=diagnosis.likely_root_cause,
+            )
+        elif compose_restart is not None:
+            plan = plan_compose_restart(
+                action_id=action_id,
+                incident_id=incident.incident_id,
+                service=compose_restart,
+                project=project,
+                file_path=compose_file,
+                reason=diagnosis.recommended_fix,
+                identified_cause=diagnosis.likely_root_cause,
+            )
+        elif compose_rebuild is not None:
+            plan = plan_compose_rebuild(
+                action_id=action_id,
+                incident_id=incident.incident_id,
+                service=compose_rebuild,
+                project=project,
+                file_path=compose_file,
+                reason=diagnosis.recommended_fix,
+                identified_cause=diagnosis.likely_root_cause,
             )
         else:
             plan = plan_manual_guidance(
@@ -1201,6 +1280,424 @@ def verify_command(
         console.print(Panel(text, title="REMEDIATION VERIFICATION RECORD", border_style="cyan"))
     finally:
         engine.dispose()
+
+
+def _format_ports(ports: list[Any]) -> str:
+    """Format PortMapping list compactly for Rich tables."""
+    if not ports:
+        return "-"
+    parts = []
+    for p in ports[:4]:
+        if p.host_port:
+            host = f"{p.host_ip}:" if p.host_ip else ""
+            parts.append(f"{host}{p.host_port}->{p.container_port}")
+        else:
+            parts.append(p.container_port)
+    if len(ports) > 4:
+        parts.append(f"+{len(ports) - 4}")
+    return ", ".join(parts)
+
+
+def _render_docker_findings(findings: list[DockerDiagnosticFinding]) -> None:
+    """Render Docker/Compose diagnostic findings with evidence and proposed corrections."""
+    if not findings:
+        console.print("[green]No Docker/Compose issues detected.[/green]")
+        return
+
+    for idx, finding in enumerate(findings, start=1):
+        body = Text()
+        if finding.incident_id:
+            body.append(f"Incident ID: {finding.incident_id}\n", style="bold")
+        body.append(f"Target ({finding.target_type}): {finding.target}\n", style="bold")
+        body.append(
+            f"Severity: {finding.severity} | Confidence: {finding.confidence} | "
+            f"Category: {finding.category}\n"
+        )
+        body.append(f"Problem: {finding.problem_description}\n")
+        body.append(f"Possible root cause: {finding.possible_root_cause}\n")
+        if finding.evidence:
+            body.append("Evidence:\n", style="bold")
+            for ev in finding.evidence[:5]:
+                body.append(f"  - {ev}\n")
+        if finding.recommended_investigation:
+            body.append("Recommended investigation:\n", style="bold")
+            for step in finding.recommended_investigation:
+                body.append(f"  * {step}\n")
+        body.append(f"Proposed correction: {finding.proposed_correction}")
+        border = "red" if finding.severity in {"CRITICAL", "HIGH"} else "yellow"
+        console.print(Panel(body, title=f"Finding #{idx}: {finding.title}", border_style=border))
+
+
+def _persist_diagnostic_groups(report: DiagnosticReport) -> None:
+    """Persist Phase 2 ErrorGroups as IncidentRecords when saving is enabled."""
+    if not report.error_groups:
+        return
+    engine, _ = init_database()
+    try:
+        for group in report.error_groups:
+            saved = save_incident(
+                engine,
+                source=report.source,
+                severity=group.severity.value,
+                category=group.category,
+                title=f"{group.category_label}: {group.observed_error[:180]}",
+                evidence=group.evidence_lines,
+                diagnosed_cause="; ".join(group.possible_causes[:1])
+                if group.possible_causes
+                else None,
+                confidence=group.confidence.value.lower(),
+                status="open",
+            )
+            group.incident_id = saved.incident_id
+    finally:
+        engine.dispose()
+
+
+@docker_app.command("status")
+def docker_status_command(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Check Docker CLI, Docker Compose, and Docker daemon accessibility."""
+    env = detect_docker_environment()
+    if json_output:
+        typer.echo(env.model_dump_json(indent=2))
+        return
+
+    table = Table(title="Docker Environment Status")
+    table.add_column("Check", style="bold")
+    table.add_column("Value")
+    table.add_row("CLI Installed", "yes" if env.cli_installed else "no")
+    table.add_row("Docker Version", env.docker_version or "unavailable")
+    table.add_row(
+        "Compose Plugin",
+        env.compose_version if env.compose_available else "unavailable",
+    )
+    table.add_row("Daemon Accessible", "yes" if env.daemon_accessible else "no")
+    table.add_row("Access State", env.access_state.value)
+    table.add_row("Details", env.message)
+    if env.hint:
+        table.add_row("Hint", env.hint)
+    console.print(table)
+
+
+@docker_app.command("ps")
+def docker_ps_command(
+    all_containers: bool = typer.Option(
+        True, "--all/--running", help="Include stopped containers (default) or only running."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List authorized Docker containers with state, health, restarts, exit code, and ports."""
+    env = detect_docker_environment()
+    if env.access_state != DockerAccessState.AVAILABLE:
+        raise PradiError(env.message, hint=env.hint, exit_code=6)
+
+    containers = list_containers(all_containers=all_containers)
+    if json_output:
+        typer.echo(json.dumps([c.model_dump() for c in containers], indent=2))
+        return
+
+    if not containers:
+        console.print("[dim]No Docker containers found.[/dim]")
+        return
+
+    table = Table(title="Docker Containers")
+    table.add_column("ID", style="dim")
+    table.add_column("Name", style="bold")
+    table.add_column("Image")
+    table.add_column("Status")
+    table.add_column("Restarts", justify="right")
+    table.add_column("Exit", justify="right")
+    table.add_column("Ports")
+    for c in containers:
+        table.add_row(
+            c.container_id,
+            c.name,
+            c.image,
+            c.status,
+            str(c.restart_count),
+            str(c.exit_code if c.exit_code is not None else "-"),
+            _format_ports(c.ports),
+        )
+    console.print(table)
+
+
+@docker_app.command("inspect")
+def docker_inspect_command(
+    container: str = typer.Argument(..., help="Container name or ID to inspect."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Inspect a single container's state, mounts, ports, env keys, and resource usage."""
+    detail = inspect_container(container)
+    if json_output:
+        typer.echo(detail.model_dump_json(indent=2))
+        return
+
+    text = Text()
+    text.append(f"Container: {detail.name} ({detail.container_id})\n", style="bold")
+    text.append(f"Image: {detail.image}\n")
+    text.append(f"Status: {detail.status} (state={detail.state})\n")
+    text.append(
+        f"Restarts: {detail.restart_count} | Exit Code: {detail.exit_code} | "
+        f"OOMKilled: {detail.oom_killed}\n"
+    )
+    if detail.compose_project:
+        text.append(
+            f"Compose: project={detail.compose_project}, service={detail.compose_service}\n"
+        )
+    text.append(f"Ports: {_format_ports(detail.ports)}\n")
+    if detail.cpu_percent or detail.memory_usage:
+        text.append(
+            f"Resources: CPU={detail.cpu_percent or 'N/A'}, "
+            f"Memory={detail.memory_usage or 'N/A'} ({detail.memory_percent or 'N/A'}), "
+            f"PIDs={detail.pids or 'N/A'}\n"
+        )
+    text.append(f"Networks: {', '.join(detail.networks) or '-'}\n")
+    text.append(f"Env Keys (values hidden): {', '.join(detail.env_keys) or '-'}\n")
+    if detail.mounts:
+        text.append("Mounts:\n")
+        for m in detail.mounts[:8]:
+            text.append(f"  - {m}\n")
+    console.print(Panel(text, title=f"Docker Inspect: {detail.name}", border_style="cyan"))
+
+
+@docker_app.command("logs")
+def docker_logs_command(
+    container: str = typer.Argument(..., help="Container name or ID."),
+    last: int = typer.Option(100, "--last", "-n", min=1, max=10000, help="Last N log lines."),
+    diagnose: bool = typer.Option(
+        False, "--diagnose", "-d", help="Run Phase 2/3 diagnosis and record incidents."
+    ),
+    no_save: bool = typer.Option(
+        False, "--no-save", help="When --diagnose is set, do not persist incidents to SQLite."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Collect, redact, and optionally diagnose logs from a selected Docker container."""
+    config = load_config()
+    raw_lines, warnings = fetch_container_logs(container, last=last, timestamps=True)
+    report = analyze_container_logs_with_phase2(
+        container, config, raw_lines=raw_lines, warnings=warnings, last=last
+    )
+
+    if diagnose:
+        if not no_save:
+            _persist_diagnostic_groups(report)
+        detail, _r, state_findings = diagnose_container(container, config, last=last)
+        assign_finding_incident_ids(state_findings, report.error_groups)
+        if json_output:
+            typer.echo(
+                json.dumps(
+                    {
+                        "container": detail.model_dump(),
+                        "diagnostic_report": report.model_dump(mode="json"),
+                        "findings": [f.model_dump() for f in state_findings],
+                    },
+                    indent=2,
+                )
+            )
+            return
+        _render_diagnostic_report(report)
+        _render_docker_findings(state_findings)
+        return
+
+    if json_output:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+
+    for warn in report.collection_warnings:
+        console.print(f"[yellow]Notice:[/yellow] {warn}")
+    collected = collect_logs_from_lines(
+        raw_lines, config, source=f"docker:{container}", source_type="docker_container", last=last
+    )
+    entries = normalize_logs(collected)
+    if not entries:
+        console.print(f"[dim]No log lines found for container '{container}'.[/dim]")
+        return
+
+    table = Table(title=f"Container Logs: {container} (showing {len(entries)})")
+    table.add_column("Timestamp", style="dim")
+    table.add_column("Level")
+    table.add_column("Message")
+    for entry in entries:
+        lvl_style = _log_severity_style(entry.severity.value)
+        table.add_row(
+            entry.timestamp or "-",
+            f"[{lvl_style}]{entry.severity.value}[/{lvl_style}]",
+            Text(entry.message),
+        )
+    console.print(table)
+
+
+@compose_app.command("status")
+def compose_status_command(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Detect Docker Compose availability and list Compose projects."""
+    env = detect_docker_environment()
+    if env.access_state != DockerAccessState.AVAILABLE:
+        raise PradiError(env.message, hint=env.hint, exit_code=6)
+    if not env.compose_available:
+        raise PradiError(
+            "Docker Compose plugin is not available.",
+            hint="Install docker-compose-plugin and try again.",
+            exit_code=6,
+        )
+
+    projects = list_compose_projects()
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "compose_version": env.compose_version,
+                    "projects": [p.model_dump() for p in projects],
+                },
+                indent=2,
+            )
+        )
+        return
+
+    console.print(f"[bold]Docker Compose:[/bold] {env.compose_version}")
+    if not projects:
+        console.print("[dim]No Docker Compose projects detected.[/dim]")
+        return
+
+    table = Table(title="Docker Compose Projects")
+    table.add_column("Project", style="bold")
+    table.add_column("Status")
+    table.add_column("Config Files")
+    for p in projects:
+        table.add_row(p.name, p.status, ", ".join(p.config_files) or "-")
+    console.print(table)
+
+
+@compose_app.command("ps")
+def compose_ps_command(
+    project: str | None = typer.Option(None, "--project", "-p", help="Compose project name."),
+    file_path: Path | None = typer.Option(None, "--file", "-f", help="Path to Compose file."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List Docker Compose services and their status/health/exit codes."""
+    services = list_compose_services(project=project, file_path=file_path)
+    if json_output:
+        typer.echo(json.dumps([s.model_dump() for s in services], indent=2))
+        return
+
+    if not services:
+        console.print("[dim]No Docker Compose services found.[/dim]")
+        return
+
+    table = Table(title="Docker Compose Services")
+    table.add_column("Project", style="dim")
+    table.add_column("Service", style="bold")
+    table.add_column("Container")
+    table.add_column("Status")
+    table.add_column("Restarts", justify="right")
+    table.add_column("Exit", justify="right")
+    table.add_column("Ports")
+    for s in services:
+        table.add_row(
+            s.project,
+            s.service,
+            s.container_name,
+            s.status,
+            str(s.restart_count),
+            str(s.exit_code if s.exit_code is not None else "-"),
+            _format_ports(s.ports),
+        )
+    console.print(table)
+
+
+@compose_app.command("logs")
+def compose_logs_command(
+    service: str = typer.Argument(..., help="Compose service name."),
+    project: str | None = typer.Option(None, "--project", "-p", help="Compose project name."),
+    file_path: Path | None = typer.Option(None, "--file", "-f", help="Path to Compose file."),
+    last: int = typer.Option(100, "--last", "-n", min=1, max=10000, help="Last N log lines."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Collect, redact, and normalize logs from a single Compose service."""
+    config = load_config()
+    raw_lines, warnings = fetch_compose_service_logs(
+        service, project=project, file_path=file_path, last=last
+    )
+    report = analyze_container_logs_with_phase2(
+        service, config, raw_lines=raw_lines, warnings=warnings, last=last
+    )
+    if json_output:
+        typer.echo(report.model_dump_json(indent=2))
+        return
+
+    for warn in report.collection_warnings:
+        console.print(f"[yellow]Notice:[/yellow] {warn}")
+    collected = collect_logs_from_lines(
+        raw_lines, config, source=f"compose:{service}", source_type="docker_compose", last=last
+    )
+    entries = normalize_logs(collected)
+    if not entries:
+        console.print(f"[dim]No log lines found for service '{service}'.[/dim]")
+        return
+
+    table = Table(title=f"Compose Service Logs: {service} (showing {len(entries)})")
+    table.add_column("Timestamp", style="dim")
+    table.add_column("Level")
+    table.add_column("Message")
+    for entry in entries:
+        lvl_style = _log_severity_style(entry.severity.value)
+        table.add_row(
+            entry.timestamp or "-",
+            f"[{lvl_style}]{entry.severity.value}[/{lvl_style}]",
+            Text(entry.message),
+        )
+    console.print(table)
+
+
+@compose_app.command("diagnose")
+def compose_diagnose_command(
+    project: str | None = typer.Option(None, "--project", "-p", help="Compose project name."),
+    file_path: Path | None = typer.Option(None, "--file", "-f", help="Path to Compose file."),
+    last: int = typer.Option(50, "--last", "-n", min=1, max=1000, help="Log lines per service."),
+    no_save: bool = typer.Option(False, "--no-save", help="Do not persist incidents to SQLite."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Diagnose Docker Compose services, dependencies, and redacted service logs."""
+    config = load_config()
+    services, findings = diagnose_compose_environment(
+        project=project, file_path=file_path, config=config, last=last
+    )
+
+    if not no_save and findings:
+        engine, _ = init_database()
+        try:
+            for f in findings:
+                if not f.incident_id:
+                    rec = save_incident(
+                        engine,
+                        severity=f.severity,
+                        category=f.category,
+                        title=f.title,
+                        source=f"compose:{f.target}",
+                        evidence=f.evidence,
+                        diagnosed_cause=f.possible_root_cause,
+                        confidence=f.confidence.lower(),
+                    )
+                    f.incident_id = rec.incident_id
+        finally:
+            engine.dispose()
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "services": [s.model_dump() for s in services],
+                    "findings": [f.model_dump() for f in findings],
+                },
+                indent=2,
+            )
+        )
+        return
+
+    _render_docker_findings(findings)
 
 
 def render_error(exc: PradiError) -> None:

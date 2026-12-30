@@ -22,9 +22,9 @@
 15. **Independent verification & safe rollback**: Failed verification stops execution, restores the `0600` backup (or removes only a newly created empty directory), and verifies restored SHA-256 integrity.
 16. **Audit trail**: Remediation outcomes, decisions, risk levels, and targets are appended to `audit.jsonl` (`0600`) and stored in SQLite (`remediations`, `approvals`, `verifications`).
 
-## Honest Limitations (Phases 1–3)
+## Honest Limitations (Phases 1–4)
 - Regex-based secret redaction and prompt-injection pattern detection reduce risk, but **cannot guarantee** catching every novel, encoded, or obfuscated secret or injection string.
-- No cloud AI API client is wired by default in Phases 1–3; `AIProvider` defines the safe contract for future provider plugins.
-- Automated remediation intentionally covers only safe, typed, reversible local operations (`set_json_config_key`, `create_directory`) — complex service/infrastructure changes emit `manual_action` guidance until connector-specific validators are built.
+- No cloud AI API client is wired by default in Phases 1–4; `AIProvider` defines the safe contract for future provider plugins.
+- Automated remediation intentionally covers only safe, typed, reversible local operations (`set_json_config_key`, `create_directory`, and explicit approval-gated `docker_restart_container`, `compose_restart_service`, `compose_rebuild_service`) — destructive Docker operations (`rm`, `rmi`, `prune`, arbitrary `exec`/shell) remain blocked unconditionally.
 - File permissions protect against other local OS users, not against a compromised user account or root on the same host.
-- Detecting a CLI binary (e.g., `docker`) does not confirm permission to use its daemon.
+- Detecting a CLI binary (e.g., `docker`) does not confirm permission to use its daemon; `pradi docker status` checks daemon accessibility explicitly.

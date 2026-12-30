@@ -36,3 +36,12 @@ PRADI is built sequentially in three reviewed phases. Each phase must be impleme
 - Pre-execution revalidation, backups, least-privilege execution, verification, and safe rollback
 - Commands: `pradi fix`, `pradi verify` and full `pradi history` workflow
 - Security test suite covering approval, rejection, rollback, unauthorized/restricted actions, and prompt injection
+
+## Phase 4 — Docker & Docker Compose Integration *(Current)*
+- Modular `DockerConnector(BaseConnector)` registered in `ConnectorRegistry`
+- Safe `shell=False` Docker & Docker Compose CLI integration (`docker`, `docker compose`)
+- Docker environment & permission detection (`CLI_MISSING`, `DAEMON_UNAVAILABLE`, `PERMISSION_DENIED`, `AVAILABLE`)
+- Container & Compose service inspection (state, restarts, health, exit codes, OOMKilled, ports, env key names only)
+- Container & Compose log collection piped through Phase 2 redaction, normalization, and classification
+- Intelligent Docker/Compose failure diagnosis connected to Phase 3 incident history & approval-gated remediation (`--docker-restart`, `--compose-restart`, `--compose-rebuild`)
+- Commands: `pradi docker status|ps|inspect|logs`, `pradi compose status|ps|logs|diagnose`

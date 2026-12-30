@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pradi.core.exceptions import PradiError
+from pradi.integrations.docker.client import inspect_container
+from pradi.integrations.docker.compose import list_compose_services
 from pradi.remediation.models import ActionType, RemediationPlan, VerificationResult
 
 
@@ -68,6 +71,57 @@ def verify_remediation(plan: RemediationPlan) -> VerificationResult:
         return VerificationResult(
             passed=False,
             evidence=f"Directory '{target}' was not found after execution.",
+        )
+
+    if plan.action_type == ActionType.DOCKER_RESTART_CONTAINER:
+        container_name = str(plan.parameters.get("container") or plan.target_resource)
+        try:
+            detail = inspect_container(container_name)
+        except PradiError as exc:
+            return VerificationResult(passed=False, evidence=exc.message)
+        if detail.state == "running" and detail.health != "unhealthy":
+            return VerificationResult(
+                passed=True,
+                evidence=(
+                    f"Verified container '{detail.name}' is '{detail.status}' "
+                    f"(restarts={detail.restart_count})."
+                ),
+            )
+        return VerificationResult(
+            passed=False,
+            evidence=(
+                f"Container '{detail.name}' is '{detail.status}' "
+                f"(exit_code={detail.exit_code}, health={detail.health})."
+            ),
+        )
+
+    if plan.action_type in {
+        ActionType.COMPOSE_RESTART_SERVICE,
+        ActionType.COMPOSE_REBUILD_SERVICE,
+    }:
+        service_name = str(plan.parameters.get("service") or plan.target_resource)
+        project = plan.parameters.get("project")
+        raw_file = plan.parameters.get("file_path")
+        file_path = Path(raw_file) if raw_file else None
+        try:
+            services = list_compose_services(project=project, file_path=file_path)
+        except PradiError as exc:
+            return VerificationResult(passed=False, evidence=exc.message)
+        matched = [s for s in services if s.service == service_name]
+        if not matched:
+            return VerificationResult(
+                passed=False,
+                evidence=f"Compose service '{service_name}' was not found after execution.",
+            )
+        svc = matched[0]
+        if svc.state == "running" and svc.health != "unhealthy":
+            return VerificationResult(
+                passed=True,
+                evidence=f"Verified Compose service '{svc.service}' is '{svc.status}'.",
+            )
+        return VerificationResult(
+            passed=False,
+            evidence=f"Compose service '{svc.service}' is '{svc.status}' (exit={svc.exit_code}).",
         )
 
     return VerificationResult(
