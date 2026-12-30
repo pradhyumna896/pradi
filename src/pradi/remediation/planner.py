@@ -172,3 +172,142 @@ def plan_restricted_placeholder(
     )
     plan.plan_hash = plan.compute_hash()
     return plan
+
+
+def plan_docker_restart(
+    *,
+    action_id: str,
+    incident_id: str,
+    container: str,
+    reason: str,
+    identified_cause: str = "Container is unhealthy, restarting, or exited.",
+) -> RemediationPlan:
+    """Create a MEDIUM-risk plan to restart a single approved Docker container."""
+    plan = RemediationPlan(
+        action_id=action_id,
+        incident_id=incident_id,
+        identified_cause=identified_cause,
+        action_type=ActionType.DOCKER_RESTART_CONTAINER,
+        target_resource=container,
+        parameters={"container": container},
+        exact_change=f"docker restart {container}",
+        preview_diff=f"~ Restart Docker container '{container}'",
+        reason=reason,
+        expected_outcome=f"Container '{container}' enters 'running' state and passes healthcheck.",
+        risk_level=RiskLevel.MEDIUM,
+        required_permissions=["docker_socket_write"],
+        preconditions=[
+            f"Container '{container}' exists in the authorized Docker environment.",
+            "Docker daemon is accessible.",
+        ],
+        backup_required=False,
+        verification_steps=[
+            f"Inspect '{container}' state via 'docker inspect' and confirm 'running'.",
+            "Confirm health status is not 'unhealthy'.",
+        ],
+        rollback_procedure=(
+            "Container restart does not delete data/volumes; if verification fails, "
+            "inspect logs via 'pradi docker logs' before further action."
+        ),
+        potential_impact=(
+            "Brief service interruption for active connections to this container during restart."
+        ),
+    )
+    plan.plan_hash = plan.compute_hash()
+    return plan
+
+
+def plan_compose_restart(
+    *,
+    action_id: str,
+    incident_id: str,
+    service: str,
+    project: str | None = None,
+    file_path: Path | None = None,
+    reason: str,
+    identified_cause: str = "Compose service is unhealthy or stopped.",
+) -> RemediationPlan:
+    """Create a MEDIUM-risk plan to restart an approved Docker Compose service."""
+    params: dict[str, Any] = {"service": service}
+    if project:
+        params["project"] = project
+    if file_path is not None:
+        params["file_path"] = str(file_path.expanduser().resolve())
+
+    scope = f" (project '{project}')" if project else ""
+    plan = RemediationPlan(
+        action_id=action_id,
+        incident_id=incident_id,
+        identified_cause=identified_cause,
+        action_type=ActionType.COMPOSE_RESTART_SERVICE,
+        target_resource=service,
+        parameters=params,
+        exact_change=f"docker compose restart {service}{scope}",
+        preview_diff=f"~ Restart Compose service '{service}'{scope}",
+        reason=reason,
+        expected_outcome=f"Compose service '{service}' is running and healthy.",
+        risk_level=RiskLevel.MEDIUM,
+        required_permissions=["docker_socket_write"],
+        preconditions=[f"Compose service '{service}' exists and Docker daemon is accessible."],
+        backup_required=False,
+        verification_steps=[
+            f"Inspect Compose service '{service}' and confirm state is 'running'.",
+        ],
+        rollback_procedure=(
+            "Non-destructive restart; if verification fails, collect logs with "
+            f"'pradi compose logs {service}'."
+        ),
+        potential_impact=f"Brief downtime for Compose service '{service}' while restarting.",
+    )
+    plan.plan_hash = plan.compute_hash()
+    return plan
+
+
+def plan_compose_rebuild(
+    *,
+    action_id: str,
+    incident_id: str,
+    service: str,
+    project: str | None = None,
+    file_path: Path | None = None,
+    reason: str,
+    identified_cause: str = "Compose service requires image rebuild after configuration fix.",
+) -> RemediationPlan:
+    """Create a HIGH-risk plan to rebuild and recreate an approved Compose service."""
+    params: dict[str, Any] = {"service": service}
+    if project:
+        params["project"] = project
+    if file_path is not None:
+        params["file_path"] = str(file_path.expanduser().resolve())
+
+    plan = RemediationPlan(
+        action_id=action_id,
+        incident_id=incident_id,
+        identified_cause=identified_cause,
+        action_type=ActionType.COMPOSE_REBUILD_SERVICE,
+        target_resource=service,
+        parameters=params,
+        exact_change=f"docker compose up -d --build {service}",
+        preview_diff=f"~ Rebuild & recreate Compose service '{service}'",
+        reason=reason,
+        expected_outcome=f"Compose service '{service}' is rebuilt, running, and healthy.",
+        risk_level=RiskLevel.HIGH,
+        required_permissions=["docker_socket_write"],
+        preconditions=[
+            f"Compose service '{service}' build context is valid.",
+            "Docker daemon is accessible.",
+        ],
+        backup_required=False,
+        verification_steps=[
+            f"Inspect Compose service '{service}' and confirm state is 'running'.",
+        ],
+        rollback_procedure=(
+            "Previous image remains tagged or inspectable; if rebuild/start fails, "
+            f"review 'pradi compose logs {service}'."
+        ),
+        potential_impact=(
+            f"Rebuilds image and recreates container for '{service}' (brief downtime)."
+        ),
+    )
+    plan.plan_hash = plan.compute_hash()
+    return plan

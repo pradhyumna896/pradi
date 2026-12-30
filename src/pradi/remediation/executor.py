@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from pradi.core.config import PradiConfig
+from pradi.core.exceptions import PradiError
+from pradi.integrations.docker.client import run_docker_cmd, validate_docker_name
+from pradi.integrations.docker.compose import _compose_prefix
 from pradi.remediation.models import (
     ActionType,
     ApprovalDecision,
@@ -152,6 +155,46 @@ def execute_remediation_plan(
                 exec_msg = f"Created directory '{target}'."
             else:
                 exec_msg = f"Directory '{target}' already existed."
+        elif plan.action_type == ActionType.DOCKER_RESTART_CONTAINER:
+            container = validate_docker_name(
+                str(plan.parameters.get("container") or plan.target_resource)
+            )
+            proc = run_docker_cmd(["restart", container], timeout=30)
+            if proc.returncode != 0:
+                raise ValueError((proc.stderr or proc.stdout).strip() or "docker restart failed")
+            exec_msg = f"Restarted Docker container '{container}'."
+        elif plan.action_type == ActionType.COMPOSE_RESTART_SERVICE:
+            service = validate_docker_name(
+                str(plan.parameters.get("service") or plan.target_resource)
+            )
+            project = plan.parameters.get("project")
+            raw_file = plan.parameters.get("file_path")
+            prefix = _compose_prefix(
+                project=str(project) if project else None,
+                file_path=Path(raw_file) if raw_file else None,
+            )
+            proc = run_docker_cmd([*prefix, "restart", service], timeout=60)
+            if proc.returncode != 0:
+                raise ValueError(
+                    (proc.stderr or proc.stdout).strip() or "docker compose restart failed"
+                )
+            exec_msg = f"Restarted Compose service '{service}'."
+        elif plan.action_type == ActionType.COMPOSE_REBUILD_SERVICE:
+            service = validate_docker_name(
+                str(plan.parameters.get("service") or plan.target_resource)
+            )
+            project = plan.parameters.get("project")
+            raw_file = plan.parameters.get("file_path")
+            prefix = _compose_prefix(
+                project=str(project) if project else None,
+                file_path=Path(raw_file) if raw_file else None,
+            )
+            proc = run_docker_cmd([*prefix, "up", "-d", "--build", service], timeout=120)
+            if proc.returncode != 0:
+                raise ValueError(
+                    (proc.stderr or proc.stdout).strip() or "docker compose up --build failed"
+                )
+            exec_msg = f"Rebuilt and started Compose service '{service}'."
         else:
             return ExecutionResult(
                 action_id=plan.action_id,
@@ -161,7 +204,7 @@ def execute_remediation_plan(
                 executed=False,
                 execution_message=f"Unsupported executable action '{plan.action_type.value}'.",
             )
-    except (OSError, ValueError, json.JSONDecodeError, KeyError) as exc:
+    except (OSError, ValueError, json.JSONDecodeError, KeyError, PradiError) as exc:
         rb = perform_rollback(plan, backup_path=backup_path, created_directory=created_directory)
         return ExecutionResult(
             action_id=plan.action_id,

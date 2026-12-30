@@ -40,3 +40,9 @@ CLI (cli.py, main.py)
   - `verification.py`: Independent state verifier (never assumes command success == resolution)
   - `executor.py`: Enforces policy → approval → hash revalidation → backup → typed execution → verify → automatic rollback on failed verification
 - **`security/audit.py`**: Append-only `audit.jsonl` (`0600`) event log.
+- **`integrations/docker/`** *(Phase 4)*:
+  - `models.py`: Typed Pydantic models for Docker environment, containers, Compose projects/services, and findings
+  - `client.py`: Safe `shell=False` `docker` CLI wrapper with identifier validation and permission/daemon error classification
+  - `connector.py`: `DockerConnector(BaseConnector)` registered in `ConnectorRegistry`
+  - `compose.py`: Read-only Compose project/service discovery, dependency inspection, and service log collection
+  - `diagnosis.py`: Bridges container/Compose state + Phase 2 log engine + Phase 3 incident persistence and diagnosis

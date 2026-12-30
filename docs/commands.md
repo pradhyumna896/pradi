@@ -1,4 +1,4 @@
-# Command Reference (Phases 1, 2 & 3)
+# Command Reference (Phases 1–4)
 
 ## `pradi --help`
 Displays top-level help and registered commands.
@@ -71,6 +71,24 @@ Verifies actual target state independently against expected config values or dis
 
 ## `pradi history` *(Enhanced in Phase 3)*
 Now also supports `--type remediations` alongside `all`, `scans`, and `incidents`.
+
+## `pradi docker` *(Phase 4)*
+- `pradi docker status [--json]` — Check Docker CLI, Compose plugin, and daemon accessibility/permissions.
+- `pradi docker ps [--all/--running] [--json]` — List containers with state, health, restart count, exit code, and ports.
+- `pradi docker inspect <container> [--json]` — Inspect a single container's state, mounts, networks, resource usage, and env key names (values hidden).
+- `pradi docker logs <container> [--last N] [--diagnose] [--no-save] [--json]` — Collect, redact, and optionally diagnose container stdout/stderr via Phase 2/3.
+
+## `pradi compose` *(Phase 4)*
+- `pradi compose status [--json]` — Check Docker Compose availability and list Compose projects.
+- `pradi compose ps [-p <project>] [-f <file>] [--json]` — List Compose services with state, health, restarts, exit code, and ports.
+- `pradi compose logs <service> [-p <project>] [-f <file>] [--last N] [--json]` — Collect and redact logs for a single Compose service.
+- `pradi compose diagnose [-p <project>] [-f <file>] [--last N] [--no-save] [--json]` — Diagnose Compose service failures, dependency issues, and logs.
+
+## `pradi fix` *(Phase 3 + Phase 4 Docker/Compose)*
+Now also supports explicit approval-gated container/service actions:
+- `--docker-restart <container>` (`MEDIUM` risk; always requires approval)
+- `--compose-restart <service> [-p <project>] [-f <file>]` (`MEDIUM` risk; always requires approval)
+- `--compose-rebuild <service> [-p <project>] [-f <file>]` (`HIGH` risk; always requires approval)
 
 ## Error Exit Codes
 | Code | Meaning |

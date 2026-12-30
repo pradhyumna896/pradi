@@ -35,3 +35,15 @@
 - [x] Add Phase 3 unit, integration, and security tests (57 total tests)
 - [x] Update documentation (`README.md`, `TASKS.md`, `TESTING.md`, `docs/*`)
 - [ ] User final review and commit/push to GitHub branch
+
+## Phase 4 — Docker & Docker Compose Integration
+- [x] Inspect Phases 1–3 architecture and branch `phase-4` from `phase-3`
+- [x] Implement Docker environment & permission detection (`src/pradi/integrations/docker/client.py`)
+- [x] Implement `DockerConnector(BaseConnector)` and register in `discovery.py`
+- [x] Implement container inspection (`pradi docker status|ps|inspect`)
+- [x] Integrate container log collection with Phase 2 redaction/normalizer/classifier (`pradi docker logs`)
+- [x] Implement Docker Compose project/service inspection, logs, and diagnostics (`pradi compose status|ps|logs|diagnose`)
+- [x] Integrate Docker diagnosis & approval-gated Phase 3 remediation (`--docker-restart`, `--compose-restart`, `--compose-rebuild`)
+- [x] Write Phase 4 unit, integration, and security tests
+- [x] Update documentation (`README.md`, `DEVELOPMENT_PLAN.md`, `TASKS.md`, `TESTING.md`, `docs/*`)
+- [ ] User review and commit/push on `phase-4`

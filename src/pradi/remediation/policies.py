@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 
 from pradi.core.config import PradiConfig
+from pradi.core.exceptions import ConnectorError
 from pradi.core.models import RemediationMode
+from pradi.integrations.docker.client import validate_docker_name
 from pradi.remediation.models import ActionType, PolicyDecision, RemediationPlan, RiskLevel
 
 # Only these action types may ever be executed by PRADI's executor.
@@ -15,6 +17,18 @@ EXECUTABLE_ACTION_TYPES: frozenset[ActionType] = frozenset(
         ActionType.SET_JSON_CONFIG_KEY,
         ActionType.SET_ENV_CONFIG_KEY,
         ActionType.CREATE_DIRECTORY,
+        ActionType.DOCKER_RESTART_CONTAINER,
+        ActionType.COMPOSE_RESTART_SERVICE,
+        ActionType.COMPOSE_REBUILD_SERVICE,
+    }
+)
+
+# Docker/Compose actions always require explicit user approval.
+DOCKER_ACTION_TYPES: frozenset[ActionType] = frozenset(
+    {
+        ActionType.DOCKER_RESTART_CONTAINER,
+        ActionType.COMPOSE_RESTART_SERVICE,
+        ActionType.COMPOSE_REBUILD_SERVICE,
     }
 )
 
@@ -119,15 +133,26 @@ def evaluate_policy(
             blocked_code="ROOT_BLOCKED",
         )
 
-    # 3. Validate target path safety and scope.
-    path_ok, path_msg = validate_target_path(plan.target_resource, allowed_roots=allowed_roots)
-    if not path_ok:
-        return PolicyDecision(
-            allowed=False,
-            requires_approval=False,
-            reason=f"Blocked: {path_msg}",
-            blocked_code="UNAUTHORIZED_TARGET",
-        )
+    # 3. Validate target safety and scope.
+    if plan.action_type in DOCKER_ACTION_TYPES:
+        try:
+            validate_docker_name(plan.target_resource)
+        except ConnectorError as exc:
+            return PolicyDecision(
+                allowed=False,
+                requires_approval=False,
+                reason=f"Blocked: {exc.message}",
+                blocked_code="UNAUTHORIZED_TARGET",
+            )
+    else:
+        path_ok, path_msg = validate_target_path(plan.target_resource, allowed_roots=allowed_roots)
+        if not path_ok:
+            return PolicyDecision(
+                allowed=False,
+                requires_approval=False,
+                reason=f"Blocked: {path_msg}",
+                blocked_code="UNAUTHORIZED_TARGET",
+            )
 
     # 4. Enforce operational mode.
     mode = config.security.remediation_mode

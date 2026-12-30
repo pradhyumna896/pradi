@@ -28,6 +28,9 @@ class ActionType(StrEnum):
     SET_JSON_CONFIG_KEY = "set_json_config_key"
     SET_ENV_CONFIG_KEY = "set_env_config_key"
     CREATE_DIRECTORY = "create_directory"
+    DOCKER_RESTART_CONTAINER = "docker_restart_container"
+    COMPOSE_RESTART_SERVICE = "compose_restart_service"
+    COMPOSE_REBUILD_SERVICE = "compose_rebuild_service"
     MANUAL_ACTION = "manual_action"
     # Explicitly typed restricted actions so policy checks always block them clearly.
     RESTRICTED_DELETE = "restricted_delete"

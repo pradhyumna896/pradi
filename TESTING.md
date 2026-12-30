@@ -100,3 +100,19 @@ All test results recorded here reflect actual command executions. No test is mar
   - `tests/integration/`: 11 passed (`test_cli.py`, `test_phase2_cli.py`, `test_phase3_cli.py`)
   - `tests/security/`: 11 passed (`test_redaction.py`, `test_phase3_safety.py`)
   - `tests/unit/`: 35 passed (`test_config.py`, `test_connectors.py`, `test_environment.py`, `test_log_engine.py`, `test_phase3_remediation.py`, `test_scanner.py`, `test_storage.py`)
+
+## Phase 4 Acceptance Checklist
+- [x] Docker CLI, Compose plugin, and daemon/permission detection (`pradi docker status`)
+- [x] Container listing and single-container inspection with env values hidden (`pradi docker ps`, `pradi docker inspect`)
+- [x] Container log collection piped through Phase 2 redaction, normalization, and classification (`pradi docker logs`)
+- [x] Compose project/service listing, log collection, and dependency/failure diagnostics (`pradi compose status|ps|logs|diagnose`)
+- [x] Approval-gated Docker/Compose remediation (`--docker-restart`, `--compose-restart`, `--compose-rebuild`) with independent verification and audit logging
+- [x] Disposable local container smoke test executed and cleaned up
+
+### 2026-12-30 — Phase 4 Validation (Kali GNU/Linux Rolling 2026.3, Python 3.14.10)
+- `ruff format --check src tests`: `63 files already formatted`
+- `ruff check src tests`: `All checks passed!`
+- `pytest -v`: **72 passed in 18.81s**
+  - `tests/integration/`: 14 passed (`test_cli.py`, `test_phase2_cli.py`, `test_phase3_cli.py`, `test_phase4_docker_cli.py`)
+  - `tests/security/`: 15 passed (`test_redaction.py`, `test_phase3_safety.py`, `test_phase4_docker_safety.py`)
+  - `tests/unit/`: 43 passed (including `test_docker_integration.py` and updated `test_connectors.py`)
